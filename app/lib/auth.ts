@@ -1,20 +1,25 @@
+
 import { prisma } from "@/app/lib/prisma";
 import { auth } from "@/auth";
+
+// ==========================================
+// GET CURRENT LOGGED-IN USER
+// ==========================================
 
 export async function getcurrentuser() {
   const session = await auth();
 
-  console.log("GETCURRENTUSER SESSION:", session);
-  console.log("GETCURRENTUSER USER ID:", session?.user?.id);
-
+  // User is not logged in
   if (!session?.user?.id) {
     return null;
   }
 
+  // Fetch actual user from database
   const user = await prisma.user.findUnique({
     where: {
       id: session.user.id,
     },
+
     select: {
       id: true,
       name: true,
@@ -24,8 +29,6 @@ export async function getcurrentuser() {
       phone: true,
     },
   });
-
-  console.log("GETCURRENTUSER DB USER:", user);
 
   return user;
 }

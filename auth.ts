@@ -4,101 +4,132 @@ import Google from "next-auth/providers/google";
 import Credentials from "next-auth/providers/credentials";
 import bcrypt from "bcrypt";
 import crypto from "crypto";
+
 import { prisma } from "@/app/lib/prisma";
+
+// ==========================================
+// NEXT AUTH TYPE EXTENSION
+// ==========================================
 
 declare module "next-auth" {
   interface Session {
     user: {
       id: string;
+      role: string;
     } & DefaultSession["user"];
   }
 
   interface User {
-    id: string;
+    role?: string;
   }
 }
 
-
+// ==========================================
+// NEXT AUTH CONFIGURATION
+// ==========================================
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
+  session: {
+    strategy: "jwt",
+  },
+
+  pages: {
+    signIn: "/login",
+  },
+
   providers: [
+    // ======================================
+    // CREDENTIALS LOGIN
+    // ======================================
+
     Credentials({
       credentials: {
-        email: {},
-        phone:{},
-        password: {},
+        email: {
+          label: "Email",
+          type: "email",
+        },
+        phone: {
+          label: "Phone",
+          type: "text",
+        },
+        password: {
+          label: "Password",
+          type: "password",
+        },
+        loginType: {
+          label: "Login Type",
+          type: "text",
+        },
       },
-
 
       async authorize(credentials) {
         if (!credentials?.password) {
-          console.log("LOGIN ERROR: missing email/phone/password");
           return null;
         }
 
-    const password = String(credentials.password);
+        const password = String(credentials.password);
+        const loginType = String(
+          credentials.loginType || "customer"
+        );
 
-        let user;
-        // emails 
-if(credentials.email){
-        const email = String(credentials.email)
-          .trim()
-          .toLowerCase();
+        let user = null;
 
-     console.log("LOGIN EMAIL:", email);
-    
-     
-         user = await prisma.user.findUnique({
-          where: {
-            email,
-          },
-        });
+        // Find user using email
+        if (credentials.email) {
+          const email = String(credentials.email)
+            .trim()
+            .toLowerCase();
 
-      }else if(credentials.phone){
-        const phone = String(credentials.phone)
-          .trim();
+          user = await prisma.user.findUnique({
+            where: { email },
+          });
+        }
 
-     console.log("LOGIN PHONE:", phone);
+        // Find user using phone
+        else if (credentials.phone) {
+          const phone = String(credentials.phone).trim();
 
-       user = await prisma.user.findFirst({
-          where: {
-            phone,
-          },
-        });
-      }
+          user = await prisma.user.findFirst({
+            where: { phone },
+          });
+        }
 
         if (!user) {
-          console.log("LOGIN ERROR: USER NOT FOUND");
           return null;
         }
 
-        console.log("LOGIN USER FOUND:", user.id);
-// matching the ids 
-
-
-
-        const match = await bcrypt.compare(
+        // Verify password
+        const passwordMatch = await bcrypt.compare(
           password,
           user.password
         );
 
-        console.log("LOGIN PASSWORD MATCH:", match);
-
-        if (!match) {
-          console.log("LOGIN ERROR: PASSWORD DOES NOT MATCH");
+        if (!passwordMatch) {
           return null;
         }
 
-        console.log("LOGIN SUCCESS:", user.id);
+        // Admin login restriction
+        if (
+          loginType === "admin" &&
+          user.role !== "ADMIN"
+        ) {
+          return null;
+        }
 
+        // Return actual database user
         return {
           id: user.id,
           name: user.name,
           email: user.email,
           image: user.image,
+          role: user.role,
         };
       },
     }),
+
+    // ======================================
+    // GOOGLE LOGIN
+    // ======================================
 
     Google({
       clientId: process.env.GOOGLE_CLIENT_ID!,
@@ -106,91 +137,152 @@ if(credentials.email){
     }),
   ],
 
-callbacks: {
-  async signIn({ user, account }) {
-    if (account?.provider === "credentials") {
-      return true;
-    }
+  // ========================================
+  // CALLBACKS
+  // ========================================
 
-    if (account?.provider === "google") {
-      if (!user.email) {
-        console.log("GOOGLE LOGIN ERROR: EMAIL NOT FOUND");
-        return false;
+  callbacks: {
+    // ======================================
+    // SIGN IN CALLBACK
+    // ======================================
+
+    async signIn({ user, account }) {
+      // Credentials login
+      if (account?.provider === "credentials") {
+        return true;
       }
 
-      const email = user.email.trim().toLowerCase();
+      // Google login
+      if (account?.provider === "google") {
+        if (!user.email) {
+          return false;
+        }
 
-      const existingUser = await prisma.user.findUnique({
-        where: {
-          email,
-        },
-      });
+        const email = user.email.trim().toLowerCase();
 
-      if (!existingUser) {
-        const randomPassword = await bcrypt.hash(
-          crypto.randomBytes(32).toString("hex"),
-          10
-        );
+        const existingUser = await prisma.user.findUnique({
+          where: { email },
+        });
 
-        await prisma.user.create({
-          data: {
-            name: user.name || "Google User",
-            email,
-            password: randomPassword,
-            image: user.image || null,
+        // Create Google user if not exists
+        if (!existingUser) {
+          const randomPassword = await bcrypt.hash(
+            crypto.randomBytes(32).toString("hex"),
+            10
+          );
+
+          await prisma.user.create({
+            data: {
+              name: user.name || "Google User",
+              email,
+              password: randomPassword,
+              image: user.image || null,
+            },
+          });
+        }
+      }
+
+      return true;
+    },
+
+    // ======================================
+    // JWT CALLBACK
+    // ======================================
+
+    async jwt({ token, user, account }) {
+      const typedToken = token as typeof token & {
+        role?: string;
+      };
+
+      // Credentials login
+      if (account?.provider === "credentials" && user?.id) {
+        const dbUser = await prisma.user.findUnique({
+          where: {
+            id: user.id,
+          },
+          select: {
+            id: true,
+            role: true,
           },
         });
 
-        console.log("GOOGLE USER CREATED:", email);
-      } else {
-        console.log("GOOGLE USER FOUND:", existingUser.id);
+        if (!dbUser) {
+          delete typedToken.role;
+          return token;
+        }
+
+        token.sub = dbUser.id;
+        typedToken.role = dbUser.role;
+
+        return token;
       }
 
-      return true;
-    }
+      // Google login / existing session
+      if (token.email) {
+        const dbUser = await prisma.user.findUnique({
+          where: {
+            email: token.email.trim().toLowerCase(),
+          },
+          select: {
+            id: true,
+            role: true,
+          },
+        });
 
-    return true;
-  },
+        if (dbUser) {
+          token.sub = dbUser.id;
+          typedToken.role = dbUser.role;
 
-  async jwt({ token, user }) {
-    if (token.email) {
-      const dbUser = await prisma.user.findUnique({
-        where: {
-          email: token.email.toLowerCase(),
-        },
-        select: {
-          id: true,
-        },
-      });
-
-      if (dbUser) {
-        (token as typeof token & { userId?: string }).userId =
-          dbUser.id;
+          return token;
+        }
       }
-    }
 
-    const typedToken = token as typeof token & {
-      userId?: string;
-    };
+      // Existing session fallback
+      if (token.sub) {
+        const dbUser = await prisma.user.findUnique({
+          where: {
+            id: token.sub,
+          },
+          select: {
+            id: true,
+            role: true,
+          },
+        });
 
-    if (!typedToken.userId && user?.id) {
-      typedToken.userId = user.id;
-    }
+        if (dbUser) {
+          token.sub = dbUser.id;
+          typedToken.role = dbUser.role;
 
-    return token;
+          return token;
+        }
+      }
+
+      // Never assign a default role
+      delete typedToken.role;
+
+      return token;
+    },
+
+    // ======================================
+    // SESSION CALLBACK
+    // ======================================
+
+    async session({ session, token }) {
+      const typedToken = token as typeof token & {
+        role?: string;
+      };
+
+      if (session.user) {
+        if (token.sub) {
+          session.user.id = token.sub;
+        }
+
+        if (typeof typedToken.role === "string") {
+          session.user.role = typedToken.role;
+        }
+      }
+
+      return session;
+    },
   },
-
-  async session({ session, token }) {
-    const typedToken = token as typeof token & {
-      userId?: string;
-    };
-
-    if (session.user && typedToken.userId) {
-      session.user.id = typedToken.userId;
-    }
-
-    return session;
-  },
-},
-
 });

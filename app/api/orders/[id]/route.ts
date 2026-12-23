@@ -49,12 +49,95 @@ const notificationMessages: Partial<
   },
 };
 
+// ==========================================
+// GET SINGLE ORDER
+// Customer: Own order only
+// Admin: Any order
+// ==========================================
+
+export async function GET(
+  _req: NextRequest,
+  { params }: RouteContext
+) {
+  try {
+    const user = await getcurrentuser();
+
+    if (!user) {
+      return NextResponse.json(
+        { success: false, message: "Please login to view this order." },
+        { status: 401 }
+      );
+    }
+
+    const { id } = await params;
+
+    if (!id?.trim()) {
+      return NextResponse.json(
+        { success: false, message: "Invalid order ID." },
+        { status: 400 }
+      );
+    }
+
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: {
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phone: true,
+          },
+        },
+        items: {
+          include: {
+            product: true,
+          },
+        },
+      },
+    });
+
+    if (!order) {
+      return NextResponse.json(
+        { success: false, message: "Order not found." },
+        { status: 404 }
+      );
+    }
+
+    // Customers can only access their own orders.
+    if (user.role !== "ADMIN" && order.userId !== user.id) {
+      return NextResponse.json(
+        { success: false, message: "You are not allowed to view this order." },
+        { status: 403 }
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      data: order,
+    });
+  } catch (error) {
+    console.error("[ORDER_DETAILS_GET_ERROR]", error);
+
+    return NextResponse.json(
+      {
+        success: false,
+        message: "Unable to fetch order details.",
+      },
+      { status: 500 }
+    );
+  }
+}
+
+// ==========================================
+// PATCH ORDER STATUS (ADMIN ONLY)
+// ==========================================
+
 export async function PATCH(
   req: NextRequest,
   { params }: RouteContext
 ) {
   try {
-    // 1. Admin authentication
     const user = await getcurrentuser();
 
     if (!user) {
@@ -73,7 +156,6 @@ export async function PATCH(
 
     const { id } = await params;
 
-    // 2. Validate request
     const body = await req.json().catch(() => null);
     const requestedStatus = body?.status;
 
@@ -91,7 +173,6 @@ export async function PATCH(
 
     const newStatus = requestedStatus as OrderStatus;
 
-    // 3. Find order
     const order = await prisma.order.findUnique({
       where: { id },
       include: { items: true },
@@ -104,7 +185,6 @@ export async function PATCH(
       );
     }
 
-    // 4. Validate status transition
     if (!allowedTransitions[order.status].includes(newStatus)) {
       return NextResponse.json(
         {
@@ -115,7 +195,6 @@ export async function PATCH(
       );
     }
 
-    // 5. Protect online payments from direct cancellation
     if (newStatus === "CANCELLED") {
       const isOnlinePayment =
         order.paymentWay === "RAZORPAY" ||
@@ -151,7 +230,6 @@ export async function PATCH(
       }
     }
 
-    // 6. Update order, stock and notification atomically
     const updatedOrder = await prisma.$transaction(async (tx) => {
       const currentOrder = await tx.order.findUnique({
         where: { id },
@@ -175,6 +253,14 @@ export async function PATCH(
         throw new Error("ONLINE_REFUND_REQUIRED");
       }
 
+      if (
+        newStatus === "CANCELLED" &&
+        (currentOrder.refundStatus === "REFUNDING" ||
+          currentOrder.refundStatus === "PENDING")
+      ) {
+        throw new Error("REFUND_IN_PROGRESS");
+      }
+
       const updateResult = await tx.order.updateMany({
         where: {
           id: currentOrder.id,
@@ -192,7 +278,7 @@ export async function PATCH(
         throw new Error("ORDER_STATUS_CHANGED");
       }
 
-      // Restore stock only if it was previously deducted.
+      // Restore stock only if previously deducted.
       if (
         newStatus === "CANCELLED" &&
         currentOrder.stockDeducted
@@ -209,7 +295,7 @@ export async function PATCH(
         }
       }
 
-      // Create customer notification.
+      // Customer notification.
       const notification = notificationMessages[newStatus];
 
       if (notification) {
@@ -239,7 +325,7 @@ export async function PATCH(
     return NextResponse.json({
       success: true,
       message: `Order status updated to ${newStatus}`,
-      order: updatedOrder,
+      data: updatedOrder,
     });
   } catch (error) {
     console.error("[ADMIN_ORDER_STATUS_ERROR]", error);
@@ -267,6 +353,16 @@ export async function PATCH(
           {
             success: false,
             message: "Complete the online refund before cancelling this order.",
+          },
+          { status: 409 }
+        );
+      }
+
+      if (error.message === "REFUND_IN_PROGRESS") {
+        return NextResponse.json(
+          {
+            success: false,
+            message: "Refund is in progress. Wait for its final status.",
           },
           { status: 409 }
         );

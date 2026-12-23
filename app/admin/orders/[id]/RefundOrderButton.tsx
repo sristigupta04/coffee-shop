@@ -47,8 +47,15 @@ export default function RefundOrderButton({
     setError("");
     setSuccess("");
 
-    if (!reason.trim()) {
+    const trimmedReason = reason.trim();
+
+    if (!trimmedReason) {
       setError("Please enter a refund reason.");
+      return;
+    }
+
+    if (trimmedReason.length > 500) {
+      setError("Refund reason cannot exceed 500 characters.");
       return;
     }
 
@@ -64,29 +71,30 @@ export default function RefundOrderButton({
       setLoading(true);
 
       const response = await fetch(
-        `/api/admin/orders/${orderId}/refund`,
+        `/api/orders/${encodeURIComponent(orderId)}/refund`,
         {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            reason: reason.trim(),
+            reason: trimmedReason,
           }),
         }
       );
 
-      const data = await response.json();
+      const data = await response.json().catch(() => null);
 
       if (!response.ok) {
         throw new Error(
-          data.message || "Unable to process refund."
+          data?.message || "Unable to process refund."
         );
       }
 
       setSuccess(
-        data.message || "Refund request submitted successfully."
+        data?.message || "Refund request submitted successfully."
       );
+
       setIsOpen(false);
       setReason("");
 
@@ -95,11 +103,18 @@ export default function RefundOrderButton({
       setError(
         err instanceof Error
           ? err.message
-          : "Something went wrong."
+          : "Something went wrong while processing the refund."
       );
     } finally {
       setLoading(false);
     }
+  }
+
+  function closeModal() {
+    if (loading) return;
+
+    setIsOpen(false);
+    setError("");
   }
 
   return (
@@ -111,33 +126,52 @@ export default function RefundOrderButton({
           setSuccess("");
           setIsOpen(true);
         }}
-        className="inline-flex items-center gap-2 rounded-lg bg-[#8B4513] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#6F3610]"
+        className="inline-flex items-center gap-2 rounded-lg bg-[#8B4513] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#6F3610] disabled:cursor-not-allowed disabled:opacity-50"
       >
         <RotateCcw size={16} />
         {isRetry ? "Retry Refund" : "Initiate Refund"}
       </button>
 
       {error && !isOpen && (
-        <p className="text-sm text-red-600">{error}</p>
+        <p role="alert" className="text-sm text-red-600">
+          {error}
+        </p>
       )}
 
       {success && (
-        <p className="text-sm text-green-700">{success}</p>
+        <p role="status" className="text-sm text-green-700">
+          {success}
+        </p>
       )}
 
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              closeModal();
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="refund-dialog-title"
+            className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl"
+          >
             <div className="mb-5 flex items-center justify-between">
-              <h3 className="text-lg font-bold text-[#3E2723]">
+              <h3
+                id="refund-dialog-title"
+                className="text-lg font-bold text-[#3E2723]"
+              >
                 {isRetry ? "Retry Refund" : "Initiate Refund"}
               </h3>
 
               <button
                 type="button"
-                onClick={() => setIsOpen(false)}
+                onClick={closeModal}
                 disabled={loading}
-                className="rounded-lg p-2 text-gray-500 hover:bg-gray-100"
+                className="rounded-lg p-2 text-gray-500 hover:bg-gray-100 disabled:opacity-50"
                 aria-label="Close"
               >
                 <X size={18} />
@@ -147,7 +181,7 @@ export default function RefundOrderButton({
             <p className="mb-4 text-sm text-gray-600">
               {isRetry
                 ? "The previous refund failed. You can submit another refund request."
-                : "This will submit a full refund request to Razorpay."}
+                : "This will submit a full refund request to Razorpay. The order will be cancelled after Razorpay confirms that the refund has been processed."}
             </p>
 
             <label
@@ -173,7 +207,7 @@ export default function RefundOrderButton({
             </p>
 
             {error && (
-              <p className="mt-3 text-sm text-red-600">
+              <p role="alert" className="mt-3 text-sm text-red-600">
                 {error}
               </p>
             )}
@@ -181,7 +215,7 @@ export default function RefundOrderButton({
             <div className="mt-6 flex justify-end gap-3">
               <button
                 type="button"
-                onClick={() => setIsOpen(false)}
+                onClick={closeModal}
                 disabled={loading}
                 className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
               >
@@ -197,6 +231,7 @@ export default function RefundOrderButton({
                 {loading && (
                   <Loader2 size={16} className="animate-spin" />
                 )}
+
                 {loading
                   ? "Processing..."
                   : isRetry

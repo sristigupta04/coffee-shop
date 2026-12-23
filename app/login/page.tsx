@@ -1,9 +1,9 @@
 
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState, useEffect, useCallback, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { signIn } from "next-auth/react";
+import { signIn, getSession } from "next-auth/react";
 import Link from "next/link";
 import Image from "next/image";
 
@@ -37,23 +37,110 @@ export default function Login() {
 
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(true);
 
-  // =========================
+  // =====================================
+  // ROLE BASED REDIRECT
+  // =====================================
+
+  const redirectByRole = useCallback(
+    (role?: string) => {
+      if (role === "ADMIN") {
+        router.replace("/admin");
+        return true;
+      }
+
+      if (role === "USER" || role === "CUSTOMER") {
+        router.replace("/");
+        return true;
+      }
+
+      return false;
+    },
+    [router]
+  );
+
+  // =====================================
+  // CHECK EXISTING SESSION
+  // Customer can still open login page.
+  // Admin is redirected to admin dashboard.
+  // Google callback is handled separately.
+  // =====================================
+
+  useEffect(() => {
+    let active = true;
+
+    const checkSession = async () => {
+      try {
+        const session = await getSession();
+
+        if (!active) return;
+
+        if (session?.user) {
+          const role = session.user.role;
+
+          // Admin always goes to admin dashboard.
+          if (role === "ADMIN") {
+            router.replace("/admin");
+            return;
+          }
+
+          // Customer stays on login page unless
+          // returning from Google authentication.
+          const googleCallback =
+            new URLSearchParams(window.location.search).get("google") ===
+            "success";
+
+          if (
+            googleCallback &&
+            (role === "USER" || role === "CUSTOMER")
+          ) {
+            router.replace("/");
+            return;
+          }
+
+          if (role !== "USER" && role !== "CUSTOMER") {
+            console.error("Invalid account role:", role);
+
+            alert(
+              "Your account role could not be verified. Please contact support."
+            );
+          }
+        }
+      } catch (error) {
+        console.error("Session check failed:", error);
+      } finally {
+        if (active) {
+          setCheckingSession(false);
+        }
+      }
+    };
+
+    checkSession();
+
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  // =====================================
   // EMAIL + PHONE LOGIN
-  // =========================
+  // =====================================
 
   const handleLogin = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
+    if (loading || checkingSession) return;
+
     if (mode === "email") {
-      if (!form.email || !form.password) {
+      if (!form.email.trim() || !form.password) {
         alert("Please fill all fields");
         return;
       }
 
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-      if (!emailRegex.test(form.email)) {
+      if (!emailRegex.test(form.email.trim())) {
         alert("Please enter a valid email address");
         return;
       }
@@ -78,48 +165,87 @@ export default function Login() {
     try {
       const result = await signIn("credentials", {
         ...(mode === "email"
-          ? { email: form.email }
-          : { phone: `+91${form.phone}` }),
+          ? {
+              email: form.email.trim().toLowerCase(),
+            }
+          : {
+              phone: `+91${form.phone}`,
+            }),
 
         password: form.password,
         redirect: false,
       });
 
-      if (result?.ok) {
-        router.push("/");
-        router.refresh();
-      } else {
-        alert("Invalid credentials");
+      if (!result || result.error || !result.ok) {
+        alert("Invalid email/phone or password.");
+        setLoading(false);
+        return;
       }
-    } catch {
+
+      // Fetch authenticated session.
+      const session = await getSession();
+
+      if (!session?.user?.id || !session.user.role) {
+        console.error("Session details:", session);
+
+        alert(
+          "Login successful, but account details could not be loaded. Please try again."
+        );
+
+        setLoading(false);
+        return;
+      }
+
+      const redirected = redirectByRole(session.user.role);
+
+      if (!redirected) {
+        alert(
+          "Your account role could not be verified. Please contact support."
+        );
+
+        setLoading(false);
+        return;
+      }
+
+      router.refresh();
+    } catch (error) {
+      console.error("Login error:", error);
+
       alert("An error occurred during login. Please try again.");
-    } finally {
+
       setLoading(false);
     }
   };
 
-  // =========================
+  // =====================================
   // GOOGLE LOGIN
-  // =========================
+  // =====================================
 
   const handleGoogleLogin = async () => {
+    if (loading) return;
+
     try {
       setLoading(true);
 
       await signIn("google", {
-        callbackUrl: "/",
+        callbackUrl: "/login?google=success",
       });
-    } catch {
+    } catch (error) {
+      console.error("Google login error:", error);
+
       alert("Google login failed. Please try again.");
+
       setLoading(false);
     }
   };
 
-  // =========================
+  // =====================================
   // CHANGE LOGIN MODE
-  // =========================
+  // =====================================
 
   const changeMode = (newMode: LoginMode) => {
+    if (loading) return;
+
     setMode(newMode);
 
     setForm({
@@ -131,9 +257,27 @@ export default function Login() {
     setShowPassword(false);
   };
 
-  // =========================
-  // UI
-  // =========================
+  // =====================================
+  // LOADING SCREEN
+  // =====================================
+
+  if (checkingSession) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-[#120805]">
+        <div className="text-center">
+          <div className="mx-auto h-10 w-10 animate-spin rounded-full border-4 border-[#684631] border-t-[#d27a25]" />
+
+          <p className="mt-4 text-sm text-[#f5e1ca]">
+            Checking your account...
+          </p>
+        </div>
+      </main>
+    );
+  }
+
+  // =====================================
+  // LOGIN PAGE UI
+  // =====================================
 
   return (
     <main className="relative min-h-screen overflow-hidden bg-[#120805]">
@@ -163,10 +307,8 @@ export default function Login() {
               backgroundPosition: "center",
             }}
           >
-            {/* DARK OVERLAY */}
             <div className="absolute inset-0 bg-black/45" />
 
-            {/* CONTENT */}
             <div className="relative z-10">
 
               <p className="mb-5 text-sm font-semibold uppercase tracking-[0.35em] text-[#d57b27]">
@@ -231,6 +373,7 @@ export default function Login() {
                 <button
                   type="button"
                   onClick={() => changeMode("email")}
+                  disabled={loading}
                   className={`flex items-center justify-center gap-2 rounded-lg py-3 text-sm font-semibold transition ${
                     mode === "email"
                       ? "bg-[#b75d08] text-white shadow-md"
@@ -244,6 +387,7 @@ export default function Login() {
                 <button
                   type="button"
                   onClick={() => changeMode("phone")}
+                  disabled={loading}
                   className={`flex items-center justify-center gap-2 rounded-lg py-3 text-sm font-semibold transition ${
                     mode === "phone"
                       ? "bg-[#b75d08] text-white shadow-md"
@@ -272,10 +416,7 @@ export default function Login() {
 
                     <div className="flex items-center rounded-xl border border-[#684631] bg-[#2a1811] px-4 focus-within:border-[#c06b1b]">
 
-                      <Mail
-                        size={19}
-                        className="mr-3 text-[#c06b1b]"
-                      />
+                      <Mail size={19} className="mr-3 text-[#c06b1b]" />
 
                       <input
                         id="login-email"
@@ -311,10 +452,7 @@ export default function Login() {
 
                     <div className="flex items-center rounded-xl border border-[#684631] bg-[#2a1811] px-4 focus-within:border-[#c06b1b]">
 
-                      <Phone
-                        size={19}
-                        className="mr-3 text-[#c06b1b]"
-                      />
+                      <Phone size={19} className="mr-3 text-[#c06b1b]" />
 
                       <span className="mr-2 border-r border-[#684631] pr-2 text-[#f5e1ca]">
                         +91
@@ -355,10 +493,7 @@ export default function Login() {
 
                   <div className="flex items-center rounded-xl border border-[#684631] bg-[#2a1811] px-4 focus-within:border-[#c06b1b]">
 
-                    <Lock
-                      size={19}
-                      className="mr-3 text-[#c06b1b]"
-                    />
+                    <Lock size={19} className="mr-3 text-[#c06b1b]" />
 
                     <input
                       id="login-password"
