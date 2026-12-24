@@ -1,10 +1,22 @@
 
-import { PrismaClient, Role } from "@prisma/client";
-import bcrypt from "bcryptjs";
+import "dotenv/config";
 
-const prisma = new PrismaClient();
+import { PrismaClient } from "@prisma/client";
+import { PrismaPg } from "@prisma/adapter-pg";
 
-function slugify(value: string) {
+if (!process.env.DATABASE_URL) {
+  throw new Error("DATABASE_URL is missing from environment variables.");
+}
+
+const adapter = new PrismaPg({
+  connectionString: process.env.DATABASE_URL,
+});
+
+const prisma = new PrismaClient({
+  adapter,
+});
+
+function slugify(value: string): string {
   return value
     .toLowerCase()
     .trim()
@@ -13,30 +25,9 @@ function slugify(value: string) {
 }
 
 async function main() {
-  console.log("Starting database seed...");
+  console.log("Starting BrewBites product seed...");
 
-  // 1. Create or update Admin user
-  const hashedPassword = await bcrypt.hash("123456", 12);
-
-  await prisma.user.upsert({
-    where: {
-      email: "admin@example.com",
-    },
-    update: {
-      name: "Admin",
-      role: Role.ADMIN,
-    },
-    create: {
-      name: "Admin",
-      email: "admin@example.com",
-      password: hashedPassword,
-      role: Role.ADMIN,
-    },
-  });
-
-  console.log("Admin user created/updated.");
-
-  // 2. Create categories
+  // 1. Create or update categories
   const categoryNames = [
     "Espresso",
     "Milk Coffee",
@@ -69,9 +60,9 @@ async function main() {
     categoryMap.set(name, category.id);
   }
 
-  console.log("Categories created/updated.");
+  console.log("Categories created or updated.");
 
-  // 3. Product names
+  // 2. Product names
   const coffeeNames = [
     "Espresso",
     "Cappuccino",
@@ -95,20 +86,17 @@ async function main() {
     "Brown Sugar Latte",
   ];
 
-  // 4. Product images
+  // 3. Images confirmed in your public folder screenshot
   const images = [
     "/Cappuccino.jpg",
     "/coffee1.jpg",
-    "/coffee2.jpg",
     "/coffee3.jpg",
     "/coffee4.jpg",
-    "/coffee6.jpg",
-    "/hot.png",
     "/cold.png",
-    "/desserts.png",
+    "/cake.jpg",
   ];
 
-  // 5. Assign products to categories
+  // 4. Assign categories
   function getCategory(index: number): string {
     if (index % 10 === 0) return "Dessert";
     if (index % 3 === 0) return "Cold Coffee";
@@ -118,7 +106,10 @@ async function main() {
     return "Special";
   }
 
-  // 6. Create or update 200 products
+  // 5. Create or update 200 products
+  let createdCount = 0;
+  let updatedCount = 0;
+
   for (let index = 0; index < 200; index++) {
     const coffeeName = coffeeNames[index % coffeeNames.length];
 
@@ -143,9 +134,14 @@ async function main() {
       isAvailable: true,
     };
 
+    // Product name is not unique in Prisma schema.
+    // Therefore findFirst + update/create is used.
     const existingProduct = await prisma.product.findFirst({
       where: {
         name: productName,
+      },
+      select: {
+        id: true,
       },
     });
 
@@ -156,20 +152,31 @@ async function main() {
         },
         data: productData,
       });
+
+      updatedCount++;
     } else {
       await prisma.product.create({
         data: productData,
       });
+
+      createdCount++;
+    }
+
+    if ((index + 1) % 25 === 0) {
+      console.log(`${index + 1}/200 products processed...`);
     }
   }
 
-  console.log("200 products created/updated successfully.");
-  console.log("Database seeding completed!");
+  console.log("--------------------------------");
+  console.log("BrewBites seeding completed!");
+  console.log(`Products created: ${createdCount}`);
+  console.log(`Products updated: ${updatedCount}`);
+  console.log("--------------------------------");
 }
 
 main()
   .catch((error) => {
-    console.error("Seed failed:", error);
+    console.error("Product seed failed:", error);
     process.exitCode = 1;
   })
   .finally(async () => {
